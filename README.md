@@ -1,47 +1,93 @@
-# INFERNO Project - 8th CASSINI Hackathons
+# INFERNO Project - 8th CASSINI Hackathon
 
-This repository contains the Python code for two key phases of **Project INFERNO**, which is aimed at detecting and analyzing military activities using satellite imagery and AI-driven analysis. Below, we outline the workflow and the purpose of each phase.
+Detecting vehicles in aerial images with a neural network, and following an area over time with Sentinel-2 satellite images.
 
----
+INFERNO was our project for the 8th CASSINI Hackathon (Rome, November 2024), whose theme was EU space for security and defence. The idea has two steps:
 
-## Phase 1: Satellite Data Extraction via OpenEO
+1. **Watch a large area** with free Sentinel-2 images to notice where something changes. Their pixels are 10 m wide, so single vehicles are not visible.
+2. **Look closer** at those places with high-resolution images, and detect the vehicles automatically.
 
-In the first step, satellite imagery data is extracted from Sentinel-2 using the **OpenEO** platform. The area of interest (AOI) is defined by a shapefile stored locally, which specifies the geographical region to analyze. For example, in this case, the Donetsk region in Ukraine was used as the test AOI.
+This repository has a working vehicle detector for step 2 and the data download for step 1. The code was improved in 2026.
 
-Key features of this phase include:
-- **Input:** AOI is defined through a shapefile in the local folder.
-- **Output:** Satellite data as images (rectangles of a few square kilometers each) within a specified **time frame**.
-- **Data Format:** Extracted images are processed for further AI-based analysis.
+![Vehicles detected in a test image](plots/output_detection_vedai_00000277.png)
 
----
+*Detections in an image that was not used for training. Image from the VEDAI dataset.*
 
-## Phase 2: Morphological Change Detection and Object Classification
+## Vehicle detector
 
-The extracted Sentinel-2 images will undergo **AI-driven analysis** to identify significant morphological changes, such as:
-- Mechanized movements.
-- Modifications in pre-identified military infrastructures.
+The detector is a Faster R-CNN (ResNet-50 FPN) pre-trained on COCO and fine-tuned on [VEDAI](https://downloads.greyc.fr/vedai/), a public dataset of aerial images. The version used here has 25 cm pixels.
 
-Upon detecting changes, high-resolution satellite data from paid providers (e.g., Maxar, Airbus) are requested to zoom into specific areas. The higher resolution data is then used to:
-1. **Detect vehicles:** Identify the presence of vehicles or structures of interest.
-2. **Classify objects:** Recognize and categorize vehicles or military equipment.
+| | |
+|---|---|
+| Images | 980 for training, 109 for validation, 121 for testing (official fold 3) |
+| Classes | 9 (motorcycles and buses are left out, with only 7 examples in total) |
+| Training | 20 epochs with random flips, about 1 hour on a free Google Colab GPU (T4) |
+| Model used | The epoch with the best validation score (epoch 11) |
 
-This phase leverages a neural network trained on a dataset of various vehicles, including military vehicles. The dataset is extendable, allowing the inclusion of additional vehicles to improve classification accuracy.
+Results on the test images, as average precision at an IoU of 0.5 (1 is perfect):
 
----
+| Class | Vehicles in the test images | AP50 |
+|---|---|---|
+| Car | 135 | 0.86 |
+| Camping car | 39 | 0.85 |
+| Pickup | 94 | 0.82 |
+| Van | 10 | 0.81 |
+| Truck | 30 | 0.76 |
+| Tractor | 19 | 0.75 |
+| Boat | 17 | 0.75 |
+| Plane | 9 | 1.00 |
+| Other | 20 | 0.50 |
+| **Mean** | **373** | **0.79** |
 
-## Current Capabilities
+### Limits
 
-- **Sentinel-2 Data Extraction:** Fully automated pipeline for image extraction.
-- **AI Detection and Classification:**
-  - Initial detection and classification implemented using a neural network.
-  - Trained dataset includes various civilian vehicles.
-  - Expandable dataset for broader recognition capabilities of military vehicles.
+- **One test fold.** Planes, vans and other rare classes have few test examples, so their scores are uncertain.
+- **Image scale matters.** The model expects pixels of about 25 cm, so other images should be resized to that first. On other sources it is less reliable: in [this parking lot](plots/output_detection_cars_in_parking.png) it finds most vehicles, but misses a few and mixes up some cars and pickups.
+- **Double detections.** The same vehicle sometimes gets two boxes with different classes.
+- **Civilian vehicles only.** VEDAI has no military vehicles.
 
----
+## Sentinel-2 time series
 
-## Future Development
+`sentinel_ua_datacubes_extraction.py` splits a region (here the Donetsk and Luhansk regions of Ukraine) into cells of about 3 km, downloads the images of the chosen cells from the [Copernicus Data Space](https://dataspace.copernicus.eu/) with openEO, and saves a GIF of the vegetation index (NDVI) over time. Detecting the changes automatically is not implemented.
 
-Planned improvements and features include:
-1. **Enhanced Morphological Change Detection:** Incorporating advanced AI techniques for detecting subtle changes inside Copernicus' Datacubes.
-2. **Integration of High-Resolution Satellite Data Providers:** Automating the process of acquiring high-resolution data upon detecting changes.
-3. **Vehicle Dataset Expansion:** Adding more labeled examples for both military and civilian vehicles to improve classification precision.
+The 2026 version was tested with simulated data, not yet with a real download.
+
+## How to run
+
+```bash
+pip install -r requirements.txt
+```
+
+**Train the detector.** Open `train_on_colab.ipynb` in Google Colab, which also downloads the dataset. Or download VEDAI (512x512 version) and run:
+
+```bash
+python training_object_detection.py --images Vehicules512 --annotations Annotations512
+```
+
+**Detect vehicles in an image**, with the trained model:
+
+```bash
+python inference_object_detection.py images_to_analyze/test_image.png
+```
+
+**Download Sentinel-2 images.** This needs a free Copernicus Data Space account:
+
+```bash
+python sentinel_ua_datacubes_extraction.py --first-cell 0 --num-cells 1
+```
+
+## Files
+
+| File | Content |
+|---|---|
+| `training_object_detection.py` | Training and accuracy test |
+| `inference_object_detection.py` | Detection in one image |
+| `train_on_colab.ipynb` | The training on Google Colab |
+| `vedai_folds.csv` | Official VEDAI test folds |
+| `detection_results.csv` | The results above |
+| `sentinel_ua_datacubes_extraction.py` | Sentinel-2 time series of a region |
+| `DataDownload_RGB_images.py` | Sentinel-2 color image of Turin |
+
+## Dataset license
+
+VEDAI may only be used for research, teaching and personal experiments, not commercially: S. Razakarivony and F. Jurie, *Vehicle Detection in Aerial Imagery: A small target detection benchmark*, 2015.

@@ -1,43 +1,19 @@
 """
 This script demonstrates the use of a Faster R-CNN model for object detection on images.
-It includes functionalities to load a pre-trained model, modify its classification head,
-perform inference on single images, and visualize predictions with bounding boxes.
-
-The main steps are:
-1. Load a Faster R-CNN model pre-trained on COCO and modify it for custom classes.
-2. Load pre-trained weights for the modified model.
-3. Perform inference on a specified image.
-4. Display the image with bounding boxes and class labels.
+It loads the model trained by training_object_detection.py, runs it on one image,
+and saves the image with bounding boxes and class labels in the plots folder.
 """
 
+import argparse
+import os
+
 import torch
-from torchvision import transforms
 from torchvision.transforms import functional as F
 from PIL import Image
-from torchvision.models.detection import fasterrcnn_resnet50_fpn
-from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 import matplotlib.pyplot as plt
-import matplotlib.patches as patches
 import numpy as np
 
-def get_model(num_classes):
-    """
-    Load a pre-trained Faster R-CNN model and replace the classifier head.
-
-    Args:
-        num_classes (int): Number of classes (including background).
-
-    Returns:
-        torch.nn.Module: The modified Faster R-CNN model.
-    """
-    print(f"Loading model with {num_classes} classes...")
-    model = fasterrcnn_resnet50_fpn(pretrained=True)
-
-    # Replace the classifier head
-    in_features = model.roi_heads.box_predictor.cls_score.in_features
-    model.roi_heads.box_predictor = FastRCNNPredictor(in_features, num_classes)
-    print("Model ready for training.")
-    return model
+from training_object_detection import LABEL_NAMES, get_model
 
 def load_model(model_path, num_classes):
     """
@@ -51,8 +27,8 @@ def load_model(model_path, num_classes):
         torch.nn.Module: Loaded model.
     """
     print(f"Loading the model from {model_path}...")
-    model = get_model(num_classes)
-    model.load_state_dict(torch.load(model_path))
+    model = get_model(num_classes, pretrained=False)
+    model.load_state_dict(torch.load(model_path, map_location="cpu", weights_only=True))
     model.eval()  # Set the model to evaluation mode
     print("Model loaded and ready for inference.")
     return model
@@ -74,6 +50,10 @@ def predict(model, image_path, device):
 
     # Preprocessing
     image_tensor = F.to_tensor(image).unsqueeze(0).to(device)
+
+    # Enlarge the image twice, like the training images, whatever its size
+    model.transform.min_size = (2 * min(image.size),)
+    model.transform.max_size = 2 * max(image.size)
 
     # Inference
     print("Performing inference...")
@@ -100,7 +80,7 @@ def plot_image_with_boxes(image, image_filename, boxes, labels, scores, class_na
         image = np.array(image)
 
     # Plot the image
-    fig, ax = plt.subplots(1, figsize=(12, 9))
+    fig, ax = plt.subplots(1, figsize=(10, 10))
     ax.imshow(image)
 
     # Handle 0-dimensional tensors as single elements
@@ -135,43 +115,37 @@ def plot_image_with_boxes(image, image_filename, boxes, labels, scores, class_na
             class_name = class_names.get(label.item(), str(label.item()))
             ax.text(
                 xmin, ymin - 5, f'{class_name}: {score:.2f}',
-                color='red', fontsize=12, backgroundcolor='white'
+                color='red', fontsize=9, bbox=dict(facecolor='white', edgecolor='none', alpha=0.8, pad=1),
+                clip_on=True
             )
 
     plt.axis("off")
-    plt.savefig(f'plots/output_detection_{image_filename}')  # Save the plot as a file
-    plt.show()
+    plt.savefig(f'plots/output_detection_{image_filename}', bbox_inches='tight', pad_inches=0)  # Save the plot as a file
+    plt.close(fig)
 
 if __name__ == "__main__":
-    # Parameters
-    model_path = "/home/fabioski01/GEOINT_files/fasterrcnn_vehicle_detector.pth"  # Update with your model path
-    image_filename = 'test_dimeas_cars.png'  # PNG only!
-    test_image_path = f"/home/fabioski01/GEOINT/images_to_analyze/{image_filename}" 
-    image = Image.open(test_image_path).convert("RGB")
-    num_classes = 12  # Update with the number of classes in your dataset
-    device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+    parser = argparse.ArgumentParser(description="Detect vehicles in an aerial image.")
+    parser.add_argument("image", nargs="?", default="images_to_analyze/test_image.png")
+    parser.add_argument("--model", default="fasterrcnn_vehicle_detector.pth")
+    parser.add_argument("--threshold", type=float, default=0.5, help="lowest score to draw")
+    args = parser.parse_args()
 
-    # Load the model
-    model = load_model(model_path, num_classes)
+    device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+    model = load_model(args.model, len(LABEL_NAMES) + 1)
     model.to(device)
 
     # Perform inference on an image
-    predictions = predict(model, test_image_path, device)
+    predictions = {k: v.cpu() for k, v in predict(model, args.image, device).items()}
 
     # Print the results
     print("Inference results:")
-    for box, label, score in zip(
-        predictions["boxes"], predictions["labels"], predictions["scores"]
-    ):
-        print(f"Box: {box}, Label: {label}, Score: {score}")
+    for box, label, score in zip(predictions["boxes"], predictions["labels"], predictions["scores"]):
+        if score >= args.threshold:
+            print(f"{LABEL_NAMES[label.item()]}: score {score:.2f}, box {[round(v) for v in box.tolist()]}")
 
     # Visualize predictions
-    class_mapping = {
-        1: "car", 2: "trucks", 4: "tractors", 5: "camping cars", 
-        9: "vans", 10: "others", 11: "pickup", 23: "boats", 
-        201: "Small Land Vehicles", 301: "Large land Vehicles"
-    }
+    os.makedirs("plots", exist_ok=True)
     plot_image_with_boxes(
-        image, image_filename, predictions["boxes"], predictions["labels"], 
-        scores=predictions["scores"], class_names=class_mapping, threshold=0.5
+        Image.open(args.image).convert("RGB"), os.path.basename(args.image), predictions["boxes"],
+        predictions["labels"], predictions["scores"], class_names=LABEL_NAMES, threshold=args.threshold
     )

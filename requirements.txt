@@ -1,0 +1,16 @@
+# Vehicle detection
+torch>=2.3
+torchvision
+torchmetrics
+pycocotools
+matplotlib
+pillow
+
+# Sentinel-2 download
+openeo
+geopandas
+xarray
+netCDF4
+imageio
+rasterio
+numpy
