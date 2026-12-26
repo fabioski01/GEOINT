@@ -6,6 +6,11 @@ pycocotools
 matplotlib
 pillow
 
+# Change detection
+scipy
+pyarrow
+huggingface_hub
+
 # Sentinel-2 download
 openeo
 geopandas
