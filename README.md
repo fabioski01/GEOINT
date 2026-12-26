@@ -2,12 +2,24 @@
 
 Detecting vehicles in aerial images with a neural network, and following an area over time with Sentinel-2 satellite images.
 
-INFERNO was our project for the 8th CASSINI Hackathon (Rome, November 2024), whose theme was EU space for security and defence. The idea has two steps:
+INFERNO was our project for the 8th CASSINI Hackathon (Rome, November 2024), whose theme was EU space for security and defence. The code was improved in 2026.
 
-1. **Watch a large area** with free Sentinel-2 images to notice where something changes. Their pixels are 10 m wide, so single vehicles are not visible.
-2. **Look closer** at those places with high-resolution images, and detect the vehicles automatically.
+## The idea
 
-This repository has a working vehicle detector for step 2 and the data download for step 1. The code was improved in 2026.
+INFERNO aims to detect and analyze military activity by combining free and commercial satellite images, so that the expensive images are bought only where they are needed:
+
+1. **Watch a large area.** Free Sentinel-2 images of a region are collected regularly. Our test area was the Donetsk region in Ukraine.
+2. **Notice changes.** An AI model looks for changes on the ground, such as mechanized movements or modifications to known military infrastructure. Sentinel-2 pixels are 10 m wide, so single vehicles are not visible at this step.
+3. **Look closer.** Where something changed, high-resolution images are requested from commercial providers such as Maxar or Airbus.
+4. **Identify the vehicles.** A neural network detects the vehicles in those images and recognizes their type.
+
+| Step | Status |
+|---|---|
+| Sentinel-2 image download | Implemented |
+| Automatic change detection | Planned |
+| Requests to commercial providers | Planned |
+| Vehicle detection and classification | Implemented for civilian vehicles |
+| Recognition of military vehicles | Planned, needs a dataset that includes them |
 
 ![Vehicles detected in a test image](plots/output_detection_vedai_00000277.png)
 
@@ -48,7 +60,7 @@ Results on the test images, as average precision at an IoU of 0.5 (1 is perfect)
 
 ## Sentinel-2 time series
 
-`sentinel_ua_datacubes_extraction.py` splits a region (here the Donetsk and Luhansk regions of Ukraine) into cells of about 3 km, downloads the images of the chosen cells from the [Copernicus Data Space](https://dataspace.copernicus.eu/) with openEO, and saves a GIF of the vegetation index (NDVI) over time. Detecting the changes automatically is not implemented.
+`sentinel_ua_datacubes_extraction.py` splits a region (here the Donetsk and Luhansk regions of Ukraine) into cells of about 3 km, downloads the images of the chosen cells from the [Copernicus Data Space](https://dataspace.copernicus.eu/) with openEO, and saves a GIF of the vegetation index (NDVI) over time.
 
 The 2026 version was tested with simulated data, not yet with a real download.
 
