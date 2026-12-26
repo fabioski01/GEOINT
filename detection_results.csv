@@ -1,0 +1,11 @@
+class,test_vehicles,AP50
+car,135,0.859
+truck,30,0.763
+tractor,19,0.753
+camping car,39,0.847
+van,10,0.812
+other,20,0.503
+pickup,94,0.815
+boat,17,0.753
+plane,9,1.000
+mean,373,0.789

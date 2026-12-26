@@ -1,9 +1,12 @@
-import geopandas as gpd
-from shapely.geometry import box
-import openeo
+import argparse
 import os
+
+import geopandas as gpd
 import imageio
-from datetime import datetime, timedelta
+import numpy as np
+import openeo
+import xarray as xr
+from shapely.geometry import box
 
 
 # 1. Load the shapefile
@@ -22,7 +25,7 @@ def create_grid(roi, lat_increment=0.0285, lon_increment=0.0426):
     for x in x_coords:
         for y in y_coords:
             cell = box(x, y, x + lon_increment, y + lat_increment)
-            if roi.intersects(cell).any():  # Controlla che il box intersechi il ROI
+            if roi.intersects(cell).any():  # Keep the cell only if it touches the ROI
                 grid.append(cell)
     grid_gdf = gpd.GeoDataFrame({'geometry': grid}, crs=roi.crs)
     print(f"Total cells: {len(grid_gdf)}")
@@ -47,75 +50,62 @@ def download_satellite_images(geometry, start_date, end_date, connection, collec
             "north": geometry.bounds[3],
         },
         temporal_extent=[start_date, end_date],
-        bands=["B04", "B08"]  # Bande necessarie per NDVI o visualizzazione
+        bands=["B04", "B08"],  # Red and near infrared, needed for the NDVI
+        max_cloud_cover=20,
     )
     return datacube
 
 
 # 4. Create a timelapse
-def create_timelapse(image_folder, output_path):
-    images = [imageio.imread(os.path.join(image_folder, file))
-              for file in sorted(os.listdir(image_folder)) if file.endswith(".png")]
-    if not images:
-        print(f"No images found in {image_folder}, skipping timelapse creation.")
+def create_timelapse(datacube_path, output_path, scale=3):
+    """Save one NDVI (vegetation index) frame per date, from -0.2 (black) to 0.9 (white), as a GIF."""
+    with xr.open_dataset(datacube_path) as data:
+        red = data["B04"].values.astype(float)
+        nir = data["B08"].values.astype(float)
+    total = nir + red
+    ndvi = np.divide(nir - red, total, out=np.full_like(total, np.nan), where=total > 0)
+
+    # Skip the dates on which the satellite covered less than half of the cell
+    frames = [frame for frame in ndvi if np.isfinite(frame).mean() > 0.5]
+    if not frames:
+        print(f"No usable dates in {datacube_path}, skipping timelapse creation.")
         return
-    imageio.mimsave(output_path, images, fps=2)
+    grey = np.clip((np.nan_to_num(np.array(frames), nan=-0.2) + 0.2) / 1.1, 0, 1)
+    images = (grey * 255).astype(np.uint8).repeat(scale, axis=1).repeat(scale, axis=2)
+    imageio.mimsave(output_path, list(images), duration=500, loop=0)
+    print(f"Timelapse with {len(images)} dates saved at {output_path}")
 
 
 # 5. Main
-def main(shapefile_path, start_date, end_date, output_folder):
-    connection = openeo.connect("https://openeo.cloud")
-    connection.authenticate_oidc()
-
+def main(shapefile_path, start_date, end_date, output_folder, first_cell, num_cells):
     roi = load_shapefile(shapefile_path)
     grid = create_grid(roi)
-    print("Grid CRS:", grid.crs)
-    print("Grid bounds:", grid.total_bounds)
-    print("Shapefile bounds:", roi.total_bounds)
+    cells = grid.geometry.iloc[first_cell:first_cell + num_cells]
 
-    # Filter the cells and intersect with ROI
-    filtered_grid = grid[grid.geometry.apply(lambda cell: roi.intersects(cell).any())]
-    print(f"Filtered cells count: {len(filtered_grid)}")
+    connection = openeo.connect("https://openeo.dataspace.copernicus.eu")
+    connection.authenticate_oidc()
+    os.makedirs(output_folder, exist_ok=True)
 
-    for i, row in filtered_grid.iterrows():
-        cell = row.geometry
-        print(f"Processing bounding box: {cell.bounds}")
-        print(f"Processing cell {i + 1}/{len(filtered_grid)}")
-
-        # Download the satellite data
-        datacube = download_satellite_images(cell, start_date, end_date, connection)
-
+    for i, cell in cells.items():
+        print(f"Processing cell {i} of {len(grid)}, bounding box: {cell.bounds}")
+        datacube_path = os.path.join(output_folder, f"cell_{i}.nc")
         try:
-            # Execute job batch for image download
-            job = datacube.create_job()
-            job.start_and_wait()
-
-            # Obtain results and download
-            results = job.get_results()
-            result_folder = os.path.join(output_folder, f"cell_{i + 1}")
-            os.makedirs(result_folder, exist_ok=True)
-            results.download_files(target=result_folder)
-
-            # Verification of downloaded images
-            downloaded_files = os.listdir(result_folder)
-            if not downloaded_files:
-                print(f"No data downloaded for cell {i + 1}, skipping timelapse creation.")
-                continue
-
-            # Timelapse creation
-            output_timelapse_path = os.path.join(output_folder, f"timelapse_cell_{i + 1}.mp4")
-            create_timelapse(result_folder, output_timelapse_path)
-            print(f"Timelapse saved at {output_timelapse_path}")
-
-        except openeo.rest.JobFailedException as e:
-            print(f"Job failed for cell {i + 1}: {e}")
+            download_satellite_images(cell, start_date, end_date, connection).download(datacube_path)
+        except openeo.rest.OpenEoApiError as e:
+            print(f"Download failed for cell {i}: {e}")
             continue
+        create_timelapse(datacube_path, os.path.join(output_folder, f"timelapse_cell_{i}.gif"))
 
 
 if __name__ == "__main__":
-    shapefile_path = "shapefile_ua_donetsk/2021 HNO GCA_NGCA.shp"  # Path to the shapefile
-    start_date = '2023-01-01'  # Beginning date (YYYY-MM-DD)
-    end_date = '2023-12-31'    # Final date
-    output_folder = "output"   # Output folder
+    parser = argparse.ArgumentParser(description="Download Sentinel-2 time series of the cells of a region.")
+    parser.add_argument("--shapefile", default="shapefile_ua_donetsk/2021 HNO GCA_NGCA.shp")
+    parser.add_argument("--start", default="2023-04-01", help="first date (YYYY-MM-DD)")
+    parser.add_argument("--end", default="2023-10-01", help="last date (YYYY-MM-DD)")
+    parser.add_argument("--output", default="output")
+    # The whole region has thousands of cells, so only a few are downloaded at a time
+    parser.add_argument("--first-cell", type=int, default=0)
+    parser.add_argument("--num-cells", type=int, default=1)
+    args = parser.parse_args()
 
-    main(shapefile_path, start_date, end_date, output_folder)
+    main(args.shapefile, args.start, args.end, args.output, args.first_cell, args.num_cells)
